@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     27-11-2026
+#Modified date:     28-11-2026
 
 [CmdletBinding()]
 param (
@@ -68,6 +68,9 @@ az role assignment create `
     --role "Storage Blob Data Contributor" `
     --scope $storageAccountId
 
+#JLopez-2026/NOV/28: Adding a sleep of 60 seconds to ensure that the role assignment is fully propagated before attempting to upload files to the storage account.
+start-Sleep -Seconds 60
+
 Write-Host "The following containers were created in the storage account: $($pStorageAccountName)" -BackgroundColor Yellow
 $ContainersName | 
         ForEach-Object {
@@ -80,14 +83,28 @@ $ContainersName |
             {
                 $full_image_path = $($menu_option_path + "/" + $image)
                 Write-Host "Found file: $($image)"
+                
+                try {
+                    Write-Host "Uploading file: $($image) to container: $($PSItem) using login authentication..."
+                    az storage blob upload `
+                        --account-name $pStorageAccountName `
+                        --container-name $PSItem `
+                        --name "$($image)" `
+                        --file "$($full_image_path)" `
+                        --auth-mode login `
+                        --overwrite true
+                }
+                catch {
+                    Write-Host "Error uploading file: $($image) to container: $($PSItem). Error details: $_" -BackgroundColor Red
+                    Write-Host "Uploading file: $($image) to container: $($PSItem) using default authentication..."
+                    az storage blob upload `
+                        --account-name $pStorageAccountName `
+                        --container-name $PSItem `
+                        --name "$($image)" `
+                        --file "$($full_image_path)" `
+                        --overwrite true
+                }
 
-                az storage blob upload `
-                    --account-name $pStorageAccountName `
-                    --container-name $PSItem `
-                    --name "$($image)" `
-                    --file "$($full_image_path)" `
-                    --auth-mode login `
-                    --overwrite true
             }
 
             Write-Host "All files uploaded to container: $($PSItem)" -BackgroundColor Yellow
