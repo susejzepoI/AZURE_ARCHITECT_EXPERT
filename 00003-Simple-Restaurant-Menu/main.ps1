@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     01-09-2026
+#Modified date:     28-11-2026
 
 [CmdletBinding()]
 param (
@@ -10,9 +10,11 @@ param (
     [Parameter(mandatory = $true)]
     [string]$RestaurantName,
     [string]$EnvironmentTagName    = 'Environment',
-    [string]$EnvironmentValue      = 'Dev'
+    [Parameter(mandatory = $true)]
+    [string]$EnvironmentValue
 )
 
+$pUserUpn                       = $(az ad signed-in-user show --query userPrincipalName -o tsv)
 $pRestaurantName                = $RestaurantName.ToLower()
 $pProject                       = '00003'
 $pResourceGroupName             = "$($pProject)-$($pRestaurantName)-simple-restaurant-menu-$($EnvironmentValue)"
@@ -21,7 +23,13 @@ $pBlobStorageContainerName      = "$($RestaurantName)container"
 $pWebAppName                    = "$($pProject)-$($RestaurantName)-webapp"
 $pServicebusNamespaceName       = "$($pProject)-$($RestaurantName)-sbns"
 $pLocation                      = 'chilecentral'
-$pContainersName                = 'starters,mains,desserts,sides,non-alcoholic-beverages,alcoholic-beverages,backups'
+$pContainersName                = 'starters,mains,desserts,sides,non-alcoholic-beverages,alcoholic-beverages'
+
+#JLopez-2026/NOV/27: Throw an error if the EnvironmentValue is not one of the accepted values: 'Dev', 'Development', 'Prod' or 'Production'.
+
+if ($EnvironmentValue.ToUpperInvariant() -notin @('DEV', 'DEVELOPMENT', 'PROD', 'PRODUCTION')) {
+    throw "Invalid value for EnvironmentValue. Please specify one of the following: 'Dev', 'Development', 'Prod', or 'Production'."
+}
 
 Write-Host "Starting deployment for project: $($pProject)" -BackgroundColor Green
 Write-Host "Using subscription: $($SubscriptionId)" -BackgroundColor Green
@@ -51,5 +59,63 @@ $ContainersName = (
         --output tsv
 )
 
+Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
+
+$storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
+
+az role assignment create `
+    --assignee $pUserUpn `
+    --role "Storage Blob Data Contributor" `
+    --scope $storageAccountId
+
+#JLopez-2026/NOV/28: Adding a sleep of 60 seconds to ensure that the role assignment is fully propagated before attempting to upload files to the storage account.
+start-Sleep -Seconds 60
+
 Write-Host "The following containers were created in the storage account: $($pStorageAccountName)" -BackgroundColor Yellow
-$ContainersName | ForEach-Object {Write-Host "Container: [$PSItem]" -BackgroundColor Yellow}
+$ContainersName | 
+        ForEach-Object {
+            Write-Host "Container: [$PSItem]"
+            Write-Host "Uploading files into the container: $($PSItem)"
+            $menu_option_path = "./images/$($PSItem)"
+            Write-Host "Local path: $($menu_option_path)"
+
+            ForEach($image in Get-ChildItem -Path $menu_option_path -name) 
+            {
+                $full_image_path = $($menu_option_path + "/" + $image)
+                Write-Host "Found file: $($image)"
+                
+                try {
+                    Write-Host "Uploading file: $($image) to container: $($PSItem) using login authentication..."
+                    az storage blob upload `
+                        --account-name $pStorageAccountName `
+                        --container-name $PSItem `
+                        --name "$($image)" `
+                        --file "$($full_image_path)" `
+                        --auth-mode login `
+                        --overwrite true
+                }
+                catch {
+                    Write-Host "Error uploading file: $($image) to container: $($PSItem). Error details: $_" -BackgroundColor Red
+                    Write-Host "Uploading file: $($image) to container: $($PSItem) using default authentication..."
+                    az storage blob upload `
+                        --account-name $pStorageAccountName `
+                        --container-name $PSItem `
+                        --name "$($image)" `
+                        --file "$($full_image_path)" `
+                        --overwrite true
+                }
+
+            }
+
+            Write-Host "All files uploaded to container: $($PSItem)" -BackgroundColor Yellow
+        }
+
+#JLopez-2026/NOV/27: If $EnvironmentValue is equal to 'Prod' or 'Production', then the storage account 
+#                    public access should be disabled. Otherwise, it should be enabled for 'Dev' or 'Test' environments.
+if ($EnvironmentValue.ToUpperInvariant() -eq 'PROD' -or $EnvironmentValue.ToUpperInvariant() -eq 'PRODUCTION') {
+    Write-Host "Disabling public access to the storage account: $($pStorageAccountName)" -BackgroundColor Green
+    az storage account update `
+        --name $pStorageAccountName `
+        --resource-group $pResourceGroupName `
+        --public-network-access Disabled
+}
