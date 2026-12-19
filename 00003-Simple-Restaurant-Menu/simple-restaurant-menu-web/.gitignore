@@ -230,3 +230,6 @@ _Pvt_Extensions
 
 # FAKE - F# Make
 .fake/
+
+# ingore the zip file generated to deploy the web app to azure
+*.zip

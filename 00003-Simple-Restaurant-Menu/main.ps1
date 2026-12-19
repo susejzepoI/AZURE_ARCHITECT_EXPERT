@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     28-11-2026
+#Modified date:     18-12-2026
 
 [CmdletBinding()]
 param (
@@ -21,6 +21,7 @@ $pResourceGroupName             = "$($pProject)-$($pRestaurantName)-simple-resta
 $pStorageAccountName            = "$($pProject)$($pRestaurantName)sa"
 $pBlobStorageContainerName      = "$($RestaurantName)container"
 $pWebAppName                    = "$($pProject)-$($RestaurantName)-webapp"
+$pAppServicePlanName            = "$($pProject)-$($RestaurantName)-appserviceplan"
 $pServicebusNamespaceName       = "$($pProject)-$($RestaurantName)-sbns"
 $pLocation                      = 'chilecentral'
 $pContainersName                = 'starters,mains,desserts,sides,non-alcoholic-beverages,alcoholic-beverages'
@@ -39,6 +40,9 @@ Write-Host "Storage Account: $($pStorageAccountName)" -BackgroundColor Green
 Write-Host "Blob storage container: $($pBlobStorageContainerName)" -BackgroundColor Green
 Write-Host "Web App: $($pWebAppName)" -BackgroundColor Green
 Write-Host "Service Bus Namespace: $($pServicebusNamespaceName)" -BackgroundColor Green
+
+write-Host "Setting the subscription context to: $($SubscriptionId)" -BackgroundColor Green
+az account set --subscription $SubscriptionId
 
 Write-Host "Deploying the resource group: $($pResourceGroupName)" -BackgroundColor Green
 az deployment sub create `
@@ -60,16 +64,35 @@ $ContainersName = (
 )
 
 Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
-
 $storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
-
 az role assignment create `
     --assignee $pUserUpn `
     --role "Storage Blob Data Contributor" `
     --scope $storageAccountId
 
-#JLopez-2026/NOV/28: Adding a sleep of 60 seconds to ensure that the role assignment is fully propagated before attempting to upload files to the storage account.
-start-Sleep -Seconds 60
+Write-Host "Deploying the azure web app: $($pWebAppName)" -BackgroundColor Green
+az deployment group create `
+    --name 'az-deploy-group-web-app-01' `
+    --template-file '../infra/bicep/07.- Azure Web App/basic-web-app-linux-no-bd-no-container-no-insights-no-cd.bicep' `
+    --parameters webAppName=$pWebAppName appServicePlanName=$pAppServicePlanName location=$pLocation `
+    --resource-group $pResourceGroupName
+
+Write-host "Building the web app project and publishing it to the Azure Web App: $($pWebAppName)" -BackgroundColor Green   
+$publishDirectory = ".\publish"
+$appDeploymentDirectory = ".\app.zip"
+cd ".\simple-restaurant-menu-web"
+dotnet publish -c Release -o $publishDirectory
+Compress-Archive -Path "$publishDirectory\*" -DestinationPath $appDeploymentDirectory -Force
+
+write-host "Deploying the web app to Azure Web App: $($pWebAppName)" -BackgroundColor Green
+az webapp deploy `
+    --resource-group $pResourceGroupName `
+    --name $pWebAppName `
+    --src-path "$appDeploymentDirectory" `
+    --type zip `
+    --restart true
+
+cd ..
 
 Write-Host "The following containers were created in the storage account: $($pStorageAccountName)" -BackgroundColor Yellow
 $ContainersName | 
