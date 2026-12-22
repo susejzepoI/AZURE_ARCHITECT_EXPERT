@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     18-12-2026
+#Modified date:     21-12-2026
 
 [CmdletBinding()]
 param (
@@ -94,6 +94,15 @@ az webapp deploy `
 
 cd ..
 
+Write-Host "Setting the BlobStorage__ServiceUri app setting for the web app: $($pWebAppName)" -BackgroundColor Green
+$ContainerUri = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query "primaryEndpoints.blob" -o tsv)
+
+az webapp config appsettings set `
+    --resource-group $pResourceGroupName `
+    --name $pWebAppName `
+    --settings "BlobStorage__ServiceUri=$ContainerUri" `
+    --output none
+
 Write-Host "The following containers were created in the storage account: $($pStorageAccountName)" -BackgroundColor Yellow
 $ContainersName | 
         ForEach-Object {
@@ -142,3 +151,6 @@ if ($EnvironmentValue.ToUpperInvariant() -eq 'PROD' -or $EnvironmentValue.ToUppe
         --resource-group $pResourceGroupName `
         --public-network-access Disabled
 }
+
+Write-Host "Deployment completed successfully for project: $($pProject)" -BackgroundColor Green
+Write-Host "Web App URL: https://$($pWebAppName).azurewebsites.net" -BackgroundColor Green
