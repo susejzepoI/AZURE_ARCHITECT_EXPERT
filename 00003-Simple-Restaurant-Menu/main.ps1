@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     28-11-2026
+#Modified date:     22-12-2026
 
 [CmdletBinding()]
 param (
@@ -21,9 +21,11 @@ $pResourceGroupName             = "$($pProject)-$($pRestaurantName)-simple-resta
 $pStorageAccountName            = "$($pProject)$($pRestaurantName)sa"
 $pBlobStorageContainerName      = "$($RestaurantName)container"
 $pWebAppName                    = "$($pProject)-$($RestaurantName)-webapp"
+$pAppServicePlanName            = "$($pProject)-$($RestaurantName)-appserviceplan"
 $pServicebusNamespaceName       = "$($pProject)-$($RestaurantName)-sbns"
 $pLocation                      = 'chilecentral'
 $pContainersName                = 'starters,mains,desserts,sides,non-alcoholic-beverages,alcoholic-beverages'
+$pUserManagedIdentityName       = "$($pProject)umi"
 
 #JLopez-2026/NOV/27: Throw an error if the EnvironmentValue is not one of the accepted values: 'Dev', 'Development', 'Prod' or 'Production'.
 
@@ -40,6 +42,9 @@ Write-Host "Blob storage container: $($pBlobStorageContainerName)" -BackgroundCo
 Write-Host "Web App: $($pWebAppName)" -BackgroundColor Green
 Write-Host "Service Bus Namespace: $($pServicebusNamespaceName)" -BackgroundColor Green
 
+write-Host "Setting the subscription context to: $($SubscriptionId)" -BackgroundColor Green
+az account set --subscription $SubscriptionId
+
 Write-Host "Deploying the resource group: $($pResourceGroupName)" -BackgroundColor Green
 az deployment sub create `
     --name 'az-deploy-sub-01-rg' `
@@ -48,28 +53,76 @@ az deployment sub create `
     --parameters pName=$pResourceGroupName pLocation=$pLocation `
     --subscription $SubscriptionId
 
+write-host "Deploying the User Managed Identity $($pUserManagedIdentityName)" -BackgroundColor Green
+$umiPrincipalId = (
+                    az deployment group create `
+                        --name 'az-deploy-group-umi-01' `
+                        --template-file '../infra/bicep/08.- User Managed Identity/simple-umi.bicep' `
+                        --parameters location=$pLocation umiName=$pUserManagedIdentityName project=$pProject `
+                        --resource-group $pResourceGroupName `
+                        --query properties.outputs.userAssignedIdentityId.value `
+                        --output tsv
+                    )
+Write-Host "User Managed Identity ID: $($umiPrincipalId)" -BackgroundColor Yellow
+
 write-host "Deploying the account storage account $($pStorageAccountName)" -BackgroundColor Green
 $ContainersName = (
     az deployment group create `
         --name 'az-deploy-group-sa-01' `
-        --template-file '../infra/bicep/06.- Azure Blob Storage/simple-storage-account-StorageV2-Standard_LRS-Hot.bicep' `
-        --parameters storageAccountName=$pStorageAccountName storageAccountLocaltion=$pLocation containerNames=$pContainersName `
+        --template-file '../infra/bicep/06.- Azure Blob Storage/umi-storage-account-StorageV2-Standard_LRS-Hot.bicep' `
+        --parameters storageAccountName=$pStorageAccountName storageAccountLocaltion=$pLocation containerNames=$pContainersName userManagedIdentityId=$umiPrincipalId `
         --resource-group $pResourceGroupName `
         --query properties.outputs.outContainersCreated.value `
         --output tsv
 )
 
-Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
-
-$storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
-
+if ($EnvironmentValue.ToUpperInvariant() -eq 'DEV' -or $EnvironmentValue.ToUpperInvariant() -eq 'DEVELOPMENT') 
+{
+    Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
+    $storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
+    az role assignment create `
+        --assignee $pUserUpn `
+        --role "Storage Blob Data Contributor" `
+        --scope $storageAccountId
+}
+Write-host "Assigning the 'Storage Blob Data Contributor' role to the $($pUserManagedIdentityName)." -BackgroundColor Green
 az role assignment create `
-    --assignee $pUserUpn `
+    --assignee $umiPrincipalId `
     --role "Storage Blob Data Contributor" `
     --scope $storageAccountId
 
-#JLopez-2026/NOV/28: Adding a sleep of 60 seconds to ensure that the role assignment is fully propagated before attempting to upload files to the storage account.
-start-Sleep -Seconds 60
+
+Write-Host "Deploying the azure web app: $($pWebAppName)" -BackgroundColor Green
+az deployment group create `
+    --name 'az-deploy-group-web-app-01' `
+    --template-file '../infra/bicep/07.- Azure Web App/umi-web-app-linux.bicep' `
+    --parameters webAppName=$pWebAppName appServicePlanName=$pAppServicePlanName location=$pLocation userManagedIdentityId=$umiPrincipalId `
+    --resource-group $pResourceGroupName
+
+Write-host "Building the web app project and publishing it to the Azure Web App: $($pWebAppName)" -BackgroundColor Green   
+$publishDirectory = ".\publish"
+$appDeploymentDirectory = ".\app.zip"
+cd ".\simple-restaurant-menu-web"
+dotnet publish -c Release -o $publishDirectory
+Compress-Archive -Path "$publishDirectory\*" -DestinationPath $appDeploymentDirectory -Force
+
+write-host "Deploying the web app to Azure Web App: $($pWebAppName)" -BackgroundColor Green
+az webapp deploy `
+    --resource-group $pResourceGroupName `
+    --name $pWebAppName `
+    --src-path "$appDeploymentDirectory" `
+    --type zip `
+    --restart true
+cd ..
+
+Write-Host "Setting the BlobStorage__ServiceUri app setting for the web app: $($pWebAppName)" -BackgroundColor Green
+$ContainerUri = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query "primaryEndpoints.blob" -o tsv)
+
+az webapp config appsettings set `
+    --resource-group $pResourceGroupName `
+    --name $pWebAppName `
+    --settings "BlobStorage__ServiceUri=$ContainerUri" `
+    --output none
 
 Write-Host "The following containers were created in the storage account: $($pStorageAccountName)" -BackgroundColor Yellow
 $ContainersName | 
@@ -119,3 +172,6 @@ if ($EnvironmentValue.ToUpperInvariant() -eq 'PROD' -or $EnvironmentValue.ToUppe
         --resource-group $pResourceGroupName `
         --public-network-access Disabled
 }
+
+Write-Host "Deployment completed successfully for project: $($pProject)" -BackgroundColor Green
+Write-Host "Web App URL: https://$($pWebAppName).azurewebsites.net" -BackgroundColor Green
