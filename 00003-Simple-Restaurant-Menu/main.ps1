@@ -1,7 +1,7 @@
 #Author:            Jesus Lopez Mesia
 #Linkedin:          https://www.linkedin.com/in/susejzepol/
 #Created date:      13-08-2026
-#Modified date:     21-12-2026
+#Modified date:     22-12-2026
 
 [CmdletBinding()]
 param (
@@ -25,6 +25,7 @@ $pAppServicePlanName            = "$($pProject)-$($RestaurantName)-appservicepla
 $pServicebusNamespaceName       = "$($pProject)-$($RestaurantName)-sbns"
 $pLocation                      = 'chilecentral'
 $pContainersName                = 'starters,mains,desserts,sides,non-alcoholic-beverages,alcoholic-beverages'
+$pUserManagedIdentityName       = "$($pProject)umi"
 
 #JLopez-2026/NOV/27: Throw an error if the EnvironmentValue is not one of the accepted values: 'Dev', 'Development', 'Prod' or 'Production'.
 
@@ -52,29 +53,50 @@ az deployment sub create `
     --parameters pName=$pResourceGroupName pLocation=$pLocation `
     --subscription $SubscriptionId
 
+write-host "Deploying the User Managed Identity $($pUserManagedIdentityName)" -BackgroundColor Green
+$umiPrincipalId = (
+                    az deployment group create `
+                        --name 'az-deploy-group-umi-01' `
+                        --template-file '../infra/bicep/08.- User Managed Identity/simple-umi.bicep' `
+                        --parameters location=$pLocation umiName=$pUserManagedIdentityName project=$pProject `
+                        --resource-group $pResourceGroupName `
+                        --query properties.outputs.userAssignedIdentityId.value `
+                        --output tsv
+                    )
+Write-Host "User Managed Identity ID: $($umiPrincipalId)" -BackgroundColor Yellow
+
 write-host "Deploying the account storage account $($pStorageAccountName)" -BackgroundColor Green
 $ContainersName = (
     az deployment group create `
         --name 'az-deploy-group-sa-01' `
-        --template-file '../infra/bicep/06.- Azure Blob Storage/simple-storage-account-StorageV2-Standard_LRS-Hot.bicep' `
-        --parameters storageAccountName=$pStorageAccountName storageAccountLocaltion=$pLocation containerNames=$pContainersName `
+        --template-file '../infra/bicep/06.- Azure Blob Storage/umi-storage-account-StorageV2-Standard_LRS-Hot.bicep' `
+        --parameters storageAccountName=$pStorageAccountName storageAccountLocaltion=$pLocation containerNames=$pContainersName userManagedIdentityId=$umiPrincipalId `
         --resource-group $pResourceGroupName `
         --query properties.outputs.outContainersCreated.value `
         --output tsv
 )
 
-Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
-$storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
+if ($EnvironmentValue.ToUpperInvariant() -eq 'DEV' -or $EnvironmentValue.ToUpperInvariant() -eq 'DEVELOPMENT') 
+{
+    Write-Host "Assigning the 'Storage Blob Data Contributor' role to the current account." -BackgroundColor Green
+    $storageAccountId = $(az storage account show --name $pStorageAccountName --resource-group $pResourceGroupName --query id -o tsv)
+    az role assignment create `
+        --assignee $pUserUpn `
+        --role "Storage Blob Data Contributor" `
+        --scope $storageAccountId
+}
+Write-host "Assigning the 'Storage Blob Data Contributor' role to the $($pUserManagedIdentityName)." -BackgroundColor Green
 az role assignment create `
-    --assignee $pUserUpn `
+    --assignee $umiPrincipalId `
     --role "Storage Blob Data Contributor" `
     --scope $storageAccountId
+
 
 Write-Host "Deploying the azure web app: $($pWebAppName)" -BackgroundColor Green
 az deployment group create `
     --name 'az-deploy-group-web-app-01' `
-    --template-file '../infra/bicep/07.- Azure Web App/basic-web-app-linux-no-bd-no-container-no-insights-no-cd.bicep' `
-    --parameters webAppName=$pWebAppName appServicePlanName=$pAppServicePlanName location=$pLocation `
+    --template-file '../infra/bicep/07.- Azure Web App/umi-web-app-linux.bicep' `
+    --parameters webAppName=$pWebAppName appServicePlanName=$pAppServicePlanName location=$pLocation userManagedIdentityId=$umiPrincipalId `
     --resource-group $pResourceGroupName
 
 Write-host "Building the web app project and publishing it to the Azure Web App: $($pWebAppName)" -BackgroundColor Green   
@@ -91,7 +113,6 @@ az webapp deploy `
     --src-path "$appDeploymentDirectory" `
     --type zip `
     --restart true
-
 cd ..
 
 Write-Host "Setting the BlobStorage__ServiceUri app setting for the web app: $($pWebAppName)" -BackgroundColor Green
