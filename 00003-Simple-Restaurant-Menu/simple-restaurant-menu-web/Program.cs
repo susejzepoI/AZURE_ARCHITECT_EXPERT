@@ -10,9 +10,14 @@ builder.Services.AddControllersWithViews();
 var blobServiceUri = builder.Configuration["BlobStorage:ServiceUri"]
                         ?? throw new InvalidOperationException("BlobStorage:ServiceUri is not configured in appsettings.json.");
 
+//JLopez-2026/DEC/28: For User Managed Identity (UMI) authentication, we need to retrieve the client ID of the UMI from the configuration.
+var clientId = builder.Configuration["BlobStorage:ClientId"];
 TokenCredential credential = builder.Environment.IsDevelopment()
     ? new AzureCliCredential()
-    : new DefaultAzureCredential();
+    : new DefaultAzureCredential(new DefaultAzureCredentialOptions
+        {
+            ManagedIdentityClientId = string.IsNullOrWhiteSpace(clientId) ? null : clientId
+        });
 
 builder.Services.AddSingleton(
     new BlobServiceClient(new Uri(blobServiceUri), credential));
